@@ -284,20 +284,12 @@ fn (mut u Unpacker) unpack_struct_into[T](mut out T) ! {
 	n := u.unpack_map_header()!
 	u.enter(start)!
 	mut found := if info.has_required { []bool{len: info.fields.len} } else { []bool{} }
+	mut seen_mask := u64(0)
 	mut seen := map[string]bool{}
+	mut has_seen_map := false
 	for _ in 0 .. n {
 		key_start := u.cur
 		key_ptr, key_len := u.read_str_view()!
-		if u.opts.deny_duplicate_keys {
-			key := unsafe { tos(key_ptr, key_len) }.clone()
-			if key in seen {
-				return DuplicateKeyError{
-					pos: key_start
-					key: key
-				}
-			}
-			seen[key] = true
-		}
 		mut matched := false
 		mut idx := 0
 		$for field in T.fields {
@@ -306,6 +298,30 @@ fn (mut u Unpacker) unpack_struct_into[T](mut out T) ! {
 				if !fo.skip && key_len == fo.key.len
 					&& unsafe { vmemcmp(key_ptr, fo.key.str, key_len) } == 0 {
 					matched = true
+					if u.opts.deny_duplicate_keys {
+						if idx < 64 {
+							bit := u64(1) << u64(idx)
+							if seen_mask & bit != 0 {
+								return DuplicateKeyError{
+									pos: key_start
+									key: fo.key
+								}
+							}
+							seen_mask |= bit
+						} else {
+							if !has_seen_map {
+								seen = map[string]bool{}
+								has_seen_map = true
+							}
+							if fo.key in seen {
+								return DuplicateKeyError{
+									pos: key_start
+									key: fo.key
+								}
+							}
+							seen[fo.key] = true
+						}
+					}
 					if info.has_required {
 						found[idx] = true
 					}
@@ -331,6 +347,20 @@ fn (mut u Unpacker) unpack_struct_into[T](mut out T) ! {
 			idx++
 		}
 		if !matched {
+			if u.opts.deny_duplicate_keys {
+				if !has_seen_map {
+					seen = map[string]bool{}
+					has_seen_map = true
+				}
+				key := unsafe { tos(key_ptr, key_len) }.clone()
+				if key in seen {
+					return DuplicateKeyError{
+						pos: key_start
+						key: key
+					}
+				}
+				seen[key] = true
+			}
 			if u.opts.deny_unknown_fields {
 				return UnknownFieldError{
 					pos:  key_start

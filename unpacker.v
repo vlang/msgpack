@@ -71,6 +71,16 @@ pub fn new_unpacker(data []u8, opts DecodeOpts) Unpacker {
 	}
 }
 
+// reset rebinds `u` to a new input slice while retaining `u.opts` and avoiding
+// allocating a new Unpacker struct.
+@[inline]
+pub fn (mut u Unpacker) reset(data []u8) {
+	u = Unpacker{
+		data: data
+		opts: u.opts
+	}
+}
+
 // pos returns the offset of the next value in `data`.
 @[inline]
 pub fn (u &Unpacker) pos() int {
@@ -239,8 +249,26 @@ pub fn (mut u Unpacker) unpack_str() !string {
 	return unsafe { tos(ptr, len) }.clone()
 }
 
+// unpack_str_view validates and returns a zero-copy string slice pointing
+// directly into `u.data`. The returned string is valid only as long as `u.data`
+// remains alive and unmodified.
+pub fn (mut u Unpacker) unpack_str_view() !string {
+	ptr, len := u.read_str_view()!
+	if len == 0 {
+		return ''
+	}
+	return unsafe { tos(ptr, len) }
+}
+
 // unpack_bin reads a bin value into a new byte array.
 pub fn (mut u Unpacker) unpack_bin() ![]u8 {
+	view := u.unpack_bin_view()!
+	return view.clone()
+}
+
+// unpack_bin_view returns a zero-copy byte slice of a bin value directly
+// referencing `u.data`.
+pub fn (mut u Unpacker) unpack_bin_view() ![]u8 {
 	start := u.cur
 	b := u.peek_byte()!
 	len := match b {
@@ -250,7 +278,7 @@ pub fn (mut u Unpacker) unpack_bin() ![]u8 {
 		else { return type_mismatch(start, 'bin', b) }
 	}
 	u.check_payload(start, len)!
-	out := u.data[u.cur..u.cur + len].clone()
+	out := unsafe { u.data[u.cur..u.cur + len] }
 	u.cur += len
 	return out
 }

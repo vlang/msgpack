@@ -31,13 +31,30 @@ mut:
 	eof     bool
 }
 
-// new_stream_decoder returns a StreamDecoder reading from `reader`.
+// new_stream_decoder returns a StreamDecoder reading from `reader` with a
+// pre-sized carry buffer to avoid repeated reallocations on initial frames.
 pub fn new_stream_decoder(reader io.Reader, opts DecodeOpts) StreamDecoder {
+	initial_cap := if opts.max_buffer_size > 0 && opts.max_buffer_size < stream_chunk_size {
+		opts.max_buffer_size
+	} else {
+		stream_chunk_size
+	}
 	return StreamDecoder{
 		opts:   opts
 		reader: reader
+		buf:    []u8{cap: initial_cap}
 		chunk:  []u8{len: stream_chunk_size}
 	}
+}
+
+// next_frame returns a zero-copy byte slice of the next complete MessagePack
+// value backed by the decoder's internal buffer. The slice remains valid until
+// the next call to `decode` or `next_frame`.
+pub fn (mut d StreamDecoder) next_frame() ![]u8 {
+	end := d.next_value_end()!
+	data := unsafe { d.buf[d.start..end] }
+	d.start = end
+	return data
 }
 
 // decode reads the next value of the stream into a `T`. It returns `io.Eof`
@@ -71,6 +88,15 @@ fn (mut d StreamDecoder) next_value_end() !int {
 				d.pending = 0
 				return err
 			}
+			// Fail immediately when the declared header length / container count
+			// alone cannot possibly fit within max_buffer_size.
+			if err is UnexpectedEofError {
+				in_flight := i64(u.cur - d.start)
+				if in_flight + err.need > i64(d.opts.max_buffer_size) {
+					d.pending = 0
+					return error('msgpack: a value exceeds max_buffer_size (${d.opts.max_buffer_size} bytes)')
+				}
+			}
 			d.scan = u.cur
 			d.pending = u.pending
 			if d.eof {
@@ -99,12 +125,18 @@ fn (mut d StreamDecoder) next_value_end() !int {
 // decoded are dropped once they fill half of it, so that each byte is moved
 // a bounded number of times.
 fn (mut d StreamDecoder) fill() ! {
-	if d.start > 0 && d.start >= d.buf.len / 2 {
-		n := d.buf.len - d.start
-		copy(mut d.buf, d.buf[d.start..])
-		d.buf.trim(n)
-		d.scan -= d.start
-		d.start = 0
+	if d.start > 0 {
+		if d.start == d.buf.len {
+			d.buf.clear()
+			d.scan -= d.start
+			d.start = 0
+		} else if d.start >= d.buf.len / 2 {
+			n := d.buf.len - d.start
+			copy(mut d.buf, d.buf[d.start..])
+			d.buf.trim(n)
+			d.scan -= d.start
+			d.start = 0
+		}
 	}
 	n := d.reader.read(mut d.chunk) or {
 		// files report the end with os.Eof, other readers with io.Eof
