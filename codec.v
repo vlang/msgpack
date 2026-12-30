@@ -226,7 +226,7 @@ fn (mut u Unpacker) read[T]() !T {
 		unpack_map_into(mut u, mut out)!
 		return out
 	} $else $if T is $struct {
-		mut out := T{}
+		mut out := $zero(T)
 		u.unpack_struct_into(mut out)!
 		return out
 	} $else $if T is IError {
